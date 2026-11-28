@@ -1,5 +1,5 @@
-/* Coffy 1.32.1 — fonctionnement hors ligne. Aucune donnée personnelle ne passe par ce fichier : elles restent dans le stockage du téléphone. */
-const CACHE='coffy-1.32.1-4e4491aed5',FILES=["./", "index.html", "app.enc", "manifest.webmanifest", "pdf.min.mjs", "pdf.worker.min.mjs", "apple-touch-icon.png", "favicon-64.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png"];
+/* Coffy 1.32.2 — fonctionnement hors ligne. Aucune donnée personnelle ne passe par ce fichier : elles restent dans le stockage du téléphone. */
+const CACHE='coffy-1.32.2-f2ccf7aaf2',FILES=["./", "index.html", "app.enc", "manifest.webmanifest", "pdf.min.mjs", "pdf.worker.min.mjs", "apple-touch-icon.png", "favicon-64.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png"];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE&&k!=='coffy-fonts').map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener('fetch',e=>{const r=e.request;if(r.method!=='GET')return;const u=new URL(r.url);
