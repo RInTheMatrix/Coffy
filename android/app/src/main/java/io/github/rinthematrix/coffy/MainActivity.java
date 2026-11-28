@@ -6,7 +6,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
+import android.database.Cursor;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
@@ -28,8 +30,10 @@ import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -54,8 +58,8 @@ public class MainActivity extends AppCompatActivity {
     static final String KEY_ALIAS = "coffy_bio_v1";
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
-    private String saveId, saveText;
-    private ActivityResultLauncher<Intent> pickFile, saveFile;
+    private String saveId, saveText, dirId;
+    private ActivityResultLauncher<Intent> pickFile, saveFile, pickDir;
     private static final Map<String, String> MIME = new HashMap<>();
     static {
         MIME.put("html", "text/html"); MIME.put("js", "text/javascript"); MIME.put("mjs", "text/javascript");
@@ -93,6 +97,20 @@ public class MainActivity extends AppCompatActivity {
                 os.write(txt.getBytes(StandardCharsets.UTF_8));
                 reply(id, true, "ok");
             } catch (Exception e) { reply(id, false, "write"); }
+        });
+
+        // dossier d'import automatique : accès limité au seul dossier choisi, conservé entre les lancements
+        pickDir = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), r -> {
+            String id = dirId; dirId = null;
+            if (id == null) return;
+            Uri u = r.getResultCode() == Activity.RESULT_OK && r.getData() != null ? r.getData().getData() : null;
+            if (u == null) { reply(id, false, "cancel"); return; }
+            try {
+                getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                releaseDir();
+                dirPrefs().edit().putString("tree", u.toString()).apply();
+                reply(id, true, dirName(u));
+            } catch (Exception e) { reply(id, false, "perm"); }
         });
 
         WebSettings s = web.getSettings();
@@ -170,6 +188,29 @@ public class MainActivity extends AppCompatActivity {
         runOnUiThread(() -> web.evaluateJavascript(js, null));
     }
 
+    private SharedPreferences dirPrefs() { return getSharedPreferences("coffy_dir", MODE_PRIVATE); }
+    private final java.util.Set<String> listed = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private Uri dirTree() { String t = dirPrefs().getString("tree", null); return t == null ? null : Uri.parse(t); }
+    private void releaseDir() {
+        Uri t = dirTree();
+        if (t != null) try { getContentResolver().releasePersistableUriPermission(t, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); } catch (Exception ignored) { }
+        dirPrefs().edit().clear().apply();
+    }
+    private String dirName(Uri tree) {
+        try (Cursor c = getContentResolver().query(DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)),
+                new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (Exception ignored) { }
+        return "Dossier";
+    }
+    /** Le document doit appartenir au dossier autorisé (jamais un autre fichier du téléphone). */
+    private Uri child(String docId) {
+        Uri t = dirTree();
+        if (t == null || docId == null) return null;
+        if (!listed.contains(docId)) return null;
+        return DocumentsContract.buildDocumentUriUsingTree(t, docId);
+    }
+
     private SharedPreferences prefs() { return getSharedPreferences("coffy_bio", MODE_PRIVATE); }
 
     private SecretKey bioKey(boolean create) throws Exception {
@@ -206,6 +247,76 @@ public class MainActivity extends AppCompatActivity {
 
     /** Pont appelé par le code de Coffy (même origine locale uniquement). */
     class Bridge {
+        @JavascriptInterface
+        public String dirInfo() {
+            Uri t = dirTree();
+            if (t == null) return "";
+            boolean ok = false;
+            for (android.content.UriPermission p : getContentResolver().getPersistedUriPermissions()) if (p.getUri().equals(t) && p.isReadPermission()) ok = true;
+            if (!ok) { dirPrefs().edit().clear().apply(); return ""; }
+            return dirName(t);
+        }
+
+        @JavascriptInterface
+        public void dirPick(String id) {
+            runOnUiThread(() -> {
+                dirId = id;
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                try { pickDir.launch(i); } catch (Exception e) { dirId = null; reply(id, false, "nopicker"); }
+            });
+        }
+
+        @JavascriptInterface
+        public void dirForget() { releaseDir(); }
+
+        /** Liste des fichiers du dossier (premier niveau) : [{id,name,size,mtime}] */
+        @JavascriptInterface
+        public void dirList(String id) {
+            new Thread(() -> {
+                Uri t = dirTree();
+                if (t == null) { reply(id, false, "nodir"); return; }
+                JSONArray a = new JSONArray();
+                listed.clear();
+                Uri kids = DocumentsContract.buildChildDocumentsUriUsingTree(t, DocumentsContract.getTreeDocumentId(t));
+                try (Cursor c = getContentResolver().query(kids, new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED, DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null)) {
+                    while (c != null && c.moveToNext()) {
+                        if (DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(4))) continue;
+                        JSONObject o = new JSONObject();
+                        listed.add(c.getString(0));
+                        o.put("id", c.getString(0)); o.put("name", c.getString(1)); o.put("size", c.getLong(2)); o.put("mtime", c.getLong(3));
+                        a.put(o);
+                    }
+                    reply(id, true, a.toString());
+                } catch (Exception e) { reply(id, false, "list"); }
+            }).start();
+        }
+
+        /** Contenu d'un fichier du dossier, en base64 (25 Mo au plus) */
+        @JavascriptInterface
+        public void dirRead(String id, String docId) {
+            new Thread(() -> {
+                Uri u = child(docId);
+                if (u == null) { reply(id, false, "denied"); return; }
+                try (InputStream in = getContentResolver().openInputStream(u)) {
+                    ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                    byte[] buf = new byte[65536]; int n; long tot = 0;
+                    while ((n = in.read(buf)) > 0) { tot += n; if (tot > 25_000_000L) { reply(id, false, "size"); return; } bo.write(buf, 0, n); }
+                    reply(id, true, Base64.encodeToString(bo.toByteArray(), Base64.NO_WRAP));
+                } catch (Exception e) { reply(id, false, "read"); }
+            }).start();
+        }
+
+        @JavascriptInterface
+        public void dirDelete(String id, String docId) {
+            new Thread(() -> {
+                Uri u = child(docId);
+                if (u == null) { reply(id, false, "denied"); return; }
+                try { reply(id, DocumentsContract.deleteDocument(getContentResolver(), u), ""); } catch (Exception e) { reply(id, false, "delete"); }
+            }).start();
+        }
+
         @JavascriptInterface
         public boolean bioAvailable() {
             return BiometricManager.from(MainActivity.this).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS;
