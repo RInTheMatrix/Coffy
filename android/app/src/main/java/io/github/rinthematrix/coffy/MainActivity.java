@@ -1,0 +1,278 @@
+package io.github.rinthematrix.coffy;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.biometric.BiometricManager;
+import androidx.biometric.BiometricPrompt;
+import androidx.core.content.ContextCompat;
+
+import org.json.JSONObject;
+
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.util.HashMap;
+import java.util.Map;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+
+/**
+ * Coffy : application Android autonome.
+ * Le code de l'application (chiffré) est embarqué et affiché dans une WebView sur une origine https locale ;
+ * aucune page extérieure n'est chargée dans la WebView. L'empreinte protège la clé de données grâce
+ * au coffre-fort matériel d'Android (Keystore) : la clé AES ne sort jamais du téléphone.
+ */
+public class MainActivity extends AppCompatActivity {
+    static final String HOST = "appassets.androidplatform.net";
+    static final String START = "https://" + HOST + "/assets/index.html";
+    static final String KEY_ALIAS = "coffy_bio_v1";
+    private WebView web;
+    private ValueCallback<Uri[]> fileCallback;
+    private String saveId, saveText;
+    private ActivityResultLauncher<Intent> pickFile, saveFile;
+    private static final Map<String, String> MIME = new HashMap<>();
+    static {
+        MIME.put("html", "text/html"); MIME.put("js", "text/javascript"); MIME.put("mjs", "text/javascript");
+        MIME.put("json", "application/json"); MIME.put("enc", "application/json"); MIME.put("webmanifest", "application/json");
+        MIME.put("png", "image/png"); MIME.put("txt", "text/plain"); MIME.put("css", "text/css");
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "JavascriptInterface"})
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        WebView.setWebContentsDebuggingEnabled(false);
+        web = new WebView(this);
+        setContentView(web);
+
+        pickFile = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), r -> {
+            if (fileCallback == null) return;
+            Uri[] res = null;
+            Intent d = r.getData();
+            if (r.getResultCode() == Activity.RESULT_OK && d != null) {
+                if (d.getClipData() != null) {
+                    res = new Uri[d.getClipData().getItemCount()];
+                    for (int i = 0; i < res.length; i++) res[i] = d.getClipData().getItemAt(i).getUri();
+                } else if (d.getData() != null) res = new Uri[]{d.getData()};
+            }
+            fileCallback.onReceiveValue(res);
+            fileCallback = null;
+        });
+        saveFile = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), r -> {
+            String id = saveId, txt = saveText;
+            saveId = null; saveText = null;
+            if (id == null) return;
+            if (r.getResultCode() != Activity.RESULT_OK || r.getData() == null || r.getData().getData() == null) { reply(id, false, "cancel"); return; }
+            try (OutputStream os = getContentResolver().openOutputStream(r.getData().getData(), "wt")) {
+                os.write(txt.getBytes(StandardCharsets.UTF_8));
+                reply(id, true, "ok");
+            } catch (Exception e) { reply(id, false, "write"); }
+        });
+
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setMediaPlaybackRequiresUserGesture(true);
+        s.setSupportMultipleWindows(false);
+
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                if (!HOST.equals(u.getHost()) || u.getPath() == null || !u.getPath().startsWith("/assets/")) return null;
+                String path = u.getPath().substring("/assets/".length());
+                if (path.contains("..")) return null;
+                try {
+                    InputStream in = getAssets().open(path);
+                    String ext = path.substring(path.lastIndexOf('.') + 1).toLowerCase();
+                    String mime = MIME.containsKey(ext) ? MIME.get(ext) : "application/octet-stream";
+                    WebResourceResponse res = new WebResourceResponse(mime, "utf-8", in);
+                    Map<String, String> h = new HashMap<>();
+                    h.put("Cache-Control", "no-store");
+                    res.setResponseHeaders(h);
+                    return res;
+                } catch (Exception e) {
+                    return new WebResourceResponse("text/plain", "utf-8", 404, "Not found", new HashMap<>(), null);
+                }
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                if (HOST.equals(u.getHost())) return false;
+                // liens extérieurs : ouverts hors de Coffy, jamais dans la WebView
+                if ("https".equals(u.getScheme())) {
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) { }
+                }
+                return true;
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = cb;
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                if (p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                try { pickFile.launch(i); } catch (Exception e) { fileCallback = null; return false; }
+                return true;
+            }
+        });
+        web.addJavascriptInterface(new Bridge(), "CoffyNative");
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                web.evaluateJavascript("(window.__coffyBack&&window.__coffyBack())?1:0", v -> {
+                    if (!"1".equals(v)) finish();
+                });
+            }
+        });
+
+        if (state != null) web.restoreState(state); else web.loadUrl(START);
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); web.saveState(out); }
+
+    private void reply(String id, boolean ok, String val) {
+        String js = "window.__natCb&&window.__natCb(" + JSONObject.quote(id) + "," + ok + "," + JSONObject.quote(val == null ? "" : val) + ")";
+        runOnUiThread(() -> web.evaluateJavascript(js, null));
+    }
+
+    private SharedPreferences prefs() { return getSharedPreferences("coffy_bio", MODE_PRIVATE); }
+
+    private SecretKey bioKey(boolean create) throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (ks.containsAlias(KEY_ALIAS)) return (SecretKey) ks.getKey(KEY_ALIAS, null);
+        if (!create) return null;
+        KeyGenParameterSpec.Builder b = new KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setUserAuthenticationRequired(true)
+                .setInvalidatedByBiometricEnrollment(true);
+        if (Build.VERSION.SDK_INT >= 30) b.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG);
+        KeyGenerator g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        g.init(b.build());
+        return g.generateKey();
+    }
+
+    private void deleteBio() {
+        try { KeyStore ks = KeyStore.getInstance("AndroidKeyStore"); ks.load(null); ks.deleteEntry(KEY_ALIAS); } catch (Exception ignored) { }
+        prefs().edit().clear().apply();
+    }
+
+    private void prompt(String id, Cipher c, String subtitle, BiometricPrompt.AuthenticationCallback cb) {
+        runOnUiThread(() -> {
+            BiometricPrompt bp = new BiometricPrompt(this, ContextCompat.getMainExecutor(this), cb);
+            BiometricPrompt.PromptInfo info = new BiometricPrompt.PromptInfo.Builder()
+                    .setTitle("Coffy").setSubtitle(subtitle).setNegativeButtonText("Annuler")
+                    .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG).build();
+            bp.authenticate(info, new BiometricPrompt.CryptoObject(c));
+        });
+    }
+
+    /** Pont appelé par le code de Coffy (même origine locale uniquement). */
+    class Bridge {
+        @JavascriptInterface
+        public boolean bioAvailable() {
+            return BiometricManager.from(MainActivity.this).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS;
+        }
+
+        @JavascriptInterface
+        public boolean bioEnrolled() { return prefs().contains("ct"); }
+
+        @JavascriptInterface
+        public void bioEnroll(String id, String dataB64) {
+            try {
+                deleteBio();
+                Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+                c.init(Cipher.ENCRYPT_MODE, bioKey(true));
+                byte[] data = Base64.decode(dataB64, Base64.NO_WRAP);
+                prompt(id, c, "Activer le déverrouillage par empreinte", new BiometricPrompt.AuthenticationCallback() {
+                    @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r) {
+                        try {
+                            Cipher cc = r.getCryptoObject().getCipher();
+                            byte[] ct = cc.doFinal(data);
+                            prefs().edit().putString("ct", Base64.encodeToString(ct, Base64.NO_WRAP))
+                                    .putString("iv", Base64.encodeToString(cc.getIV(), Base64.NO_WRAP)).apply();
+                            reply(id, true, "ok");
+                        } catch (Exception e) { reply(id, false, "crypto"); }
+                        java.util.Arrays.fill(data, (byte) 0);
+                    }
+                    @Override public void onAuthenticationError(int code, CharSequence msg) { reply(id, false, "cancel:" + msg); }
+                });
+            } catch (Exception e) { reply(id, false, "init:" + e.getClass().getSimpleName()); }
+        }
+
+        @JavascriptInterface
+        public void bioUnlock(String id) {
+            try {
+                String ct = prefs().getString("ct", null), iv = prefs().getString("iv", null);
+                SecretKey k = bioKey(false);
+                if (ct == null || iv == null || k == null) { reply(id, false, "absent"); return; }
+                Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+                try {
+                    c.init(Cipher.DECRYPT_MODE, k, new GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)));
+                } catch (KeyPermanentlyInvalidatedException e) { deleteBio(); reply(id, false, "invalidated"); return; }
+                prompt(id, c, "Déverrouiller vos comptes", new BiometricPrompt.AuthenticationCallback() {
+                    @Override public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r) {
+                        try {
+                            byte[] out = r.getCryptoObject().getCipher().doFinal(Base64.decode(ct, Base64.NO_WRAP));
+                            reply(id, true, Base64.encodeToString(out, Base64.NO_WRAP));
+                            java.util.Arrays.fill(out, (byte) 0);
+                        } catch (Exception e) { reply(id, false, "crypto"); }
+                    }
+                    @Override public void onAuthenticationError(int code, CharSequence msg) { reply(id, false, "cancel:" + msg); }
+                });
+            } catch (Exception e) { reply(id, false, "init:" + e.getClass().getSimpleName()); }
+        }
+
+        @JavascriptInterface
+        public void bioReset() { deleteBio(); }
+
+        @JavascriptInterface
+        public void saveFile(String id, String name, String text) {
+            runOnUiThread(() -> {
+                saveId = id; saveText = text;
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("application/octet-stream");
+                i.putExtra(Intent.EXTRA_TITLE, name);
+                try { saveFile.launch(i); } catch (Exception e) { saveId = null; saveText = null; reply(id, false, "nopicker"); }
+            });
+        }
+    }
+}

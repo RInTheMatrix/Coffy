@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Coffy</title>
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https://rinthematrix.github.io https://fonts.googleapis.com https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="pdfjs-base" content="./">
 <link rel="manifest" href="manifest.webmanifest">
@@ -65,12 +65,17 @@ async function pwKek(pw,salt,it){var k=await S.importKey('raw',enc.encode(pw.nor
 async function prfKek(out){var k=await S.importKey('raw',out,'HKDF',false,['deriveKey']);return S.deriveKey({name:'HKDF',hash:'SHA-256',salt:new Uint8Array(32),info:enc.encode('coffy-prf-kek-1')},k,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])}
 async function seal(kek,raw){var iv=rnd(12);return{iv:b64e(iv),ct:b64e(await S.encrypt({name:'AES-GCM',iv:iv},kek,raw))}}
 async function unseal(kek,o){return new Uint8Array(await S.decrypt({name:'AES-GCM',iv:b64d(o.iv)},kek,b64d(o.ct)))}
-async function openApp(k){var o=JSON.parse(appEnc);return dec.decode(await S.decrypt({name:'AES-GCM',iv:b64d(o.iv)},k,b64d(o.ct)))}
+function gcm(o){var p={name:'AES-GCM',iv:b64d(o.iv)};if(o.ver)p.additionalData=enc.encode('coffy:'+o.ver);return p}
+async function openApp(k){var o=JSON.parse(appEnc);return dec.decode(await S.decrypt(gcm(o),k,b64d(o.ct)))}
 /* ----- empreinte : clé d'accès (passkey) avec extension PRF ----- */
-var hasPK=!!(window.PublicKeyCredential&&navigator.credentials&&navigator.credentials.create);
+/* Application Android native : l'empreinte passe par le Keystore du téléphone via le pont CoffyNative */
+var NATIVE=!!window.CoffyNative,NC={},NI=0;
+window.__natCb=function(id,ok,v){var c=NC[id];if(!c)return;delete NC[id];ok?c.res(v):c.rej(new Error(v))};
+function nat(fn){var a=[].slice.call(arguments,1),id='n'+(++NI);return new Promise(function(res,rej){NC[id]={res:res,rej:rej};try{CoffyNative[fn].apply(CoffyNative,[id].concat(a))}catch(e){delete NC[id];rej(e)}})}
+var hasPK=NATIVE?(function(){try{return CoffyNative.bioAvailable()}catch(e){return false}})():!!(window.PublicKeyCredential&&navigator.credentials&&navigator.credentials.create);
 async function prfGet(id,salt){var a=await navigator.credentials.get({publicKey:{challenge:rnd(32),rpId:location.hostname,allowCredentials:[{type:'public-key',id:id}],userVerification:'required',timeout:120000,extensions:{prf:{eval:{first:salt}}}}});
   var r=a.getClientExtensionResults();if(!r.prf||!r.prf.results||!r.prf.results.first)throw new Error('noprf');return new Uint8Array(r.prf.results.first)}
-async function enroll(raw){var salt=rnd(32);
+async function enroll(raw){if(NATIVE){await nat('bioEnroll',b64e(raw));vault.prf={native:1};await put('v',vault);return}var salt=rnd(32);
   var c=await navigator.credentials.create({publicKey:{rp:{name:'Coffy',id:location.hostname},user:{id:rnd(16),name:'Coffy',displayName:'Coffy'},challenge:rnd(32),
     pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{authenticatorAttachment:'platform',residentKey:'required',requireResidentKey:true,userVerification:'required'},timeout:120000,extensions:{prf:{eval:{first:salt}}}}});
   var x=c.getClientExtensionResults();if(x.prf&&x.prf.enabled===false)throw new Error('noprf');
@@ -100,7 +105,13 @@ function offerBio(raw){if(!hasPK)return launch(raw);
   on('#l','click',function(){launch(raw)})}
 function screenUnlock(){var bio=hasPK&&vault.prf;
   show('<h1>Déverrouiller</h1>'+(bio?'<button class="pri bio" id="b">'+FP+'Utiliser l’empreinte</button><p style="text-align:center;margin:14px 0 0">ou</p>':'')+'<form id="f"><label for="p">Mot de passe</label><input type="password" id="p" autocomplete="current-password" required><button class="'+(bio?'sec':'pri')+'">Déverrouiller</button><div class="err"></div></form><button class="lnk" id="o">Mot de passe oublié ?</button>');
-  if(bio)on('#b','click',async function(){try{err('');var out=await prfGet(b64d(vault.prf.id),b64d(vault.prf.salt));launch(await unseal(await prfKek(out),vault.prf))}catch(x){err('Empreinte non reconnue ou annulée. Utilisez le mot de passe.')}});
+  if(bio)on('#b','click',async function(){try{err('');
+      if(vault.prf.native){var raw=b64d(await nat('bioUnlock'));return launch(raw)}
+      var out=await prfGet(b64d(vault.prf.id),b64d(vault.prf.salt));launch(await unseal(await prfKek(out),vault.prf))}
+    catch(x){var m=String(x&&x.message||'');
+      if(/invalidated|absent/.test(m)){delete vault.prf;await put('v',vault);return screenUnlock(),err('Une empreinte a été ajoutée ou retirée sur ce téléphone : par sécurité, l’empreinte est désactivée. Déverrouillez avec le mot de passe pour la réactiver.')}
+      err('Empreinte non reconnue ou annulée. Utilisez le mot de passe.')}});
+  if(bio&&NATIVE)setTimeout(function(){var b=LK.querySelector('#b');if(b)b.click()},350);
   on('#f','submit',async function(e){e.preventDefault();var t=await wait();if(t.until>Date.now())return err('Trop d’essais. Réessayez dans '+Math.ceil((t.until-Date.now())/1000)+' s.');
     var btn=LK.querySelector('#f button');btn.disabled=true;btn.textContent='Vérification…';
     try{var raw=await unseal(await pwKek(LK.querySelector('#p').value,b64d(vault.salt),vault.it||ITER),vault);await put('throttle',{n:0,until:0});
@@ -110,7 +121,16 @@ function screenUnlock(){var bio=hasPK&&vault.prf;
 function screenForgot(){show('<h1>Mot de passe oublié</h1><p>Vos données sont chiffrées avec ce mot de passe : sans lui ni l’empreinte, personne ne peut les lire, pas même vous. Si l’empreinte est activée, utilisez-la.</p><p>Sinon, il faut <b>effacer Coffy sur ce téléphone</b>, puis restaurer une sauvegarde (fichier .coffy ou .json) avec un nouveau mot de passe.</p><form id="f"><label for="c">Tapez EFFACER pour tout supprimer</label><input type="text" id="c" autocomplete="off" autocapitalize="characters"><button class="sec">Effacer les données de Coffy</button><div class="err"></div></form><button class="lnk" id="r">Retour</button>');
   on('#r','click',screenUnlock);
   on('#f','submit',async function(e){e.preventDefault();if(LK.querySelector('#c').value.trim()!=='EFFACER')return err('Tapez EFFACER en majuscules.');
-    await req('kv','readwrite',function(o){return o.clear()});await req('vault','readwrite',function(o){o.delete('v');return o.delete('throttle')});vault=null;screenCreate()})}
+    await req('kv','readwrite',function(o){return o.clear()});await req('vault','readwrite',function(o){o.delete('v');o.delete('appCache');return o.delete('throttle')});if(NATIVE)try{CoffyNative.bioReset()}catch(e){}vault=null;screenCreate()})}
+/* Mises à jour (application native) : la version la plus récente parmi celle embarquée, celle déjà téléchargée et celle
+   publiée sur GitHub. Le code est chiffré et authentifié (AES-GCM) : une version qui ne se déchiffre pas avec la clé est ignorée. */
+var REMOTE='https://rinthematrix.github.io/Coffy/app.enc';
+function ver(t){try{return(JSON.parse(t).ver||'0').split('.').map(Number)}catch(e){return[0]}}
+function newer(a,b){var x=ver(a),y=ver(b);for(var i=0;i<3;i++){if((x[i]||0)!==(y[i]||0))return(x[i]||0)>(y[i]||0)}return false}
+async function ok(t){try{await (async function(){var o=JSON.parse(t);await S.decrypt(gcm(o),codeKey,b64d(o.ct))})();return true}catch(e){return false}}
+async function pickNewest(){var cache=await get('appCache');if(cache&&newer(cache,appEnc)&&await ok(cache))appEnc=cache;
+  try{var c=new AbortController(),t=setTimeout(function(){c.abort()},5000),r=await fetch(REMOTE,{cache:'no-cache',signal:c.signal});clearTimeout(t);
+    if(r.ok){var txt=await r.text();if(newer(txt,appEnc)&&await ok(txt)){appEnc=txt;await put('appCache',txt)}}}catch(e){}}
 async function next(){vault=await get('v');if(!vault)screenCreate();else screenUnlock()}
 async function main(){
   if(!window.indexedDB||!S){show('<h1>Navigateur non compatible</h1><p>Ouvrez Coffy avec Chrome ou Safari à jour.</p>');return}
@@ -118,10 +138,11 @@ async function main(){
   try{DB=await open()}catch(e){show('<h1>Stockage indisponible</h1><p>Le navigateur refuse le stockage (navigation privée ?).</p>');return}
   try{var r=await fetch('app.enc',{cache:'no-cache'});if(!r.ok)throw 0;appEnc=await r.text()}catch(e){show('<h1>Fichiers incomplets</h1><p>Le fichier app.enc est introuvable. Vérifiez que tous les fichiers ont été déposés.</p>');return}
   codeKey=await get('codeKey');
+  if(NATIVE&&codeKey)await pickNewest();
   if(codeKey){try{await openApp(codeKey)}catch(e){codeKey=null;return screenKey(true)}}
   if(!codeKey)return screenKey(false);
   next()}
-if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(function(){});
+if(!NATIVE&&'serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(function(){});
 main().catch(function(e){show('<h1>Erreur</h1><p>'+esc(e&&e.message||e)+'</p>')});
 })();
 </script>

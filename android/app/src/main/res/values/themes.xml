@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Coffy" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/coffy_brown</item>
+        <item name="colorPrimaryDark">@color/coffy_brown</item>
+        <item name="colorAccent">@color/coffy_brown</item>
+        <item name="android:statusBarColor">@color/coffy_brown</item>
+        <item name="android:navigationBarColor">@color/coffy_brown</item>
+        <item name="android:windowBackground">@color/coffy_cream</item>
+    </style>
+</resources>

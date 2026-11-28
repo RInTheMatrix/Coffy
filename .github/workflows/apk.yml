@@ -26,15 +26,21 @@ jobs:
       - name: Clé de signature
         env: { KS_B64: '${{ secrets.ANDROID_KEYSTORE_B64 }}' }
         run: echo "$KS_B64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/coffy.jks"
+      - name: Embarquer l'application (code chiffré, lecteur PDF)
+        run: |
+          mkdir -p android/app/src/main/assets
+          cp index.html app.enc pdf.min.mjs pdf.worker.min.mjs favicon-64.png android/app/src/main/assets/
       - name: Construire l'APK
         working-directory: android
         env:
           KS_PATH: ${{ runner.temp }}/coffy.jks
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: '1.33.0'
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          gradle assembleRelease --no-daemon --stacktrace
+          set -o pipefail
+          gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee ../build.log
       - name: Préparer
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk Coffy.apk
@@ -46,3 +52,11 @@ jobs:
           body: Téléchargez Coffy.apk depuis votre téléphone Android, puis ouvrez-le pour l'installer.
           files: Coffy.apk
           make_latest: true
+      - name: Journal en cas d'échec
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-log
+          name: Journal de construction (échec)
+          prerelease: true
+          files: build.log

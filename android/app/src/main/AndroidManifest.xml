@@ -1,26 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Coffy : application Android de confiance (TWA). Elle ouvre https://rinthematrix.github.io/Coffy/ dans Chrome, en plein écran.
-     Le déverrouillage par empreinte (clés d'accès) et le stockage chiffré sont ceux de Chrome : mêmes données que l'application web installée. -->
+<!-- Coffy : application Android autonome (WebView sur ressources embarquées, empreinte via le Keystore d'Android). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <queries><intent><action android:name="android.support.customtabs.action.CustomTabsService" /></intent></queries>
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <application android:label="Coffy" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher"
-        android:allowBackup="false" android:supportsRtl="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
-        <meta-data android:name="asset_statements" android:resource="@string/asset_statements" />
-        <activity android:name="com.google.androidbrowserhelper.trusted.LauncherActivity" android:exported="true" android:label="Coffy">
-            <meta-data android:name="android.support.customtabs.trusted.DEFAULT_URL" android:value="https://rinthematrix.github.io/Coffy/" />
-            <meta-data android:name="android.support.customtabs.trusted.STATUS_BAR_COLOR" android:resource="@color/coffy_brown" />
-            <meta-data android:name="android.support.customtabs.trusted.NAVIGATION_BAR_COLOR" android:resource="@color/coffy_cream" />
-            <meta-data android:name="android.support.customtabs.trusted.SCREEN_ORIENTATION" android:value="portrait" />
-            <meta-data android:name="android.support.customtabs.trusted.FALLBACK_STRATEGY" android:value="customtabs" />
+        android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/data_rules"
+        android:usesCleartextTraffic="false" android:supportsRtl="true" android:theme="@style/Theme.Coffy">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|uiMode|smallestScreenSize|density"
+            android:windowSoftInputMode="adjustResize" android:screenOrientation="portrait">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-            <intent-filter android:autoVerify="true">
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="rinthematrix.github.io" android:pathPrefix="/Coffy" />
             </intent-filter>
         </activity>
     </application>
