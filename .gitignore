@@ -3,3 +3,8 @@ coffy-cle.txt
 .coffy-code-key
 *.coffy
 *sauvegarde*.json
+*.jks
+*.keystore
+android/.gradle/
+android/**/build/
+android/local.properties
