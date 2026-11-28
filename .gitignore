@@ -1,0 +1,5 @@
+coffy-cle.txt
+*.key
+.coffy-code-key
+*.coffy
+*sauvegarde*.json

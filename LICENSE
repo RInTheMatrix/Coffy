@@ -1,0 +1,8 @@
+Copyright (c) 2026 RInTheMatrix. Tous droits réservés.
+
+Aucune licence n'est accordée sur ce logiciel : sa copie, sa modification, sa
+redistribution ou son utilisation commerciale sont interdites sans l'accord
+écrit de l'auteur.
+
+Exception : pdf.min.mjs et pdf.worker.min.mjs sont le lecteur PDF de Mozilla
+(pdf.js), distribué sous licence Apache 2.0 (voir pdfjs-LICENSE.txt).

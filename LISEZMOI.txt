@@ -1,0 +1,10 @@
+Coffy 1.32.0 — édition installable
+
+Contenu à déposer tel quel à la racine d'un hébergement HTTPS (ex. GitHub Pages) :
+  tous les fichiers de ce dossier (aucun sous-dossier).
+
+Le code de l'application (app.enc) est chiffré. La clé (coffy-cle.txt) est fournie à part :
+gardez-la sur votre téléphone, ne la déposez jamais sur l'hébergement.
+
+Vos données ne sont jamais dans ces fichiers : elles restent dans le stockage du téléphone.
+pdf.min.mjs et pdf.worker.min.mjs : lecteur PDF de Mozilla (pdf.js, licence Apache 2.0, voir pdfjs-LICENSE.txt).
