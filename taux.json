@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "updated": "2026-11-29",
+  "sources": [
+    "https://www.info.gouv.fr/actualite/augmentation-du-taux-du-livret-a-a-compter-du-1er-aout-2026",
+    "https://www.economie.gouv.fr/actualites/epargne-reglementee-de-nouveaux-taux-pour-le-livret-et-le-lep-au-1er-fevrier-2026",
+    "https://www.service-public.gouv.fr/particuliers/actualites/A15818"
+  ],
+  "note": "Taux annuels en %, applicables à partir de la date indiquée. ldds = livret A ; livret jeune : au moins le taux du livret A.",
+  "rates": {
+    "la":   [["2023-02-01", 3.0], ["2025-02-01", 2.4], ["2025-08-01", 1.7], ["2026-02-01", 1.5], ["2026-08-01", 1.7]],
+    "ldds": [["2023-02-01", 3.0], ["2025-02-01", 2.4], ["2025-08-01", 1.7], ["2026-02-01", 1.5], ["2026-08-01", 1.7]],
+    "lep":  [["2023-02-01", 6.1], ["2023-08-01", 6.0], ["2024-02-01", 5.0], ["2024-08-01", 4.0], ["2025-02-01", 3.5], ["2025-08-01", 2.7], ["2026-02-01", 2.5], ["2026-08-01", 2.5]],
+    "cel":  [["2023-02-01", 2.0], ["2025-02-01", 1.5], ["2025-08-01", 1.25], ["2026-02-01", 1.0], ["2026-08-01", 1.25]]
+  },
+  "caps": { "la": 22950, "ldds": 12000, "lep": 10000, "lj": 1600, "cel": 15300 }
+}
