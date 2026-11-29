@@ -85,6 +85,8 @@ public class MainActivity extends AppCompatActivity {
                     for (int i = 0; i < res.length; i++) res[i] = d.getClipData().getItemAt(i).getUri();
                 } else if (d.getData() != null) res = new Uri[]{d.getData()};
             }
+            picked.clear();
+            if (res != null) for (Uri u : res) { String n = docName(u); if (n != null) picked.put(n, u); }
             fileCallback.onReceiveValue(res);
             fileCallback = null;
         });
@@ -160,6 +162,7 @@ public class MainActivity extends AppCompatActivity {
                 fileCallback = cb;
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                 i.setType("*/*");
                 if (p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 try { pickFile.launch(i); } catch (Exception e) { fileCallback = null; return false; }
@@ -189,6 +192,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private SharedPreferences dirPrefs() { return getSharedPreferences("coffy_dir", MODE_PRIVATE); }
+    /** Fichiers choisis au dernier import manuel (nom → document), pour proposer de supprimer l'original */
+    private final java.util.Map<String, Uri> picked = java.util.Collections.synchronizedMap(new java.util.HashMap<>());
+    private String docName(Uri u) {
+        try (Cursor c = getContentResolver().query(u, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (Exception ignored) { }
+        return null;
+    }
     private final java.util.Set<String> listed = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private Uri dirTree() { String t = dirPrefs().getString("tree", null); return t == null ? null : Uri.parse(t); }
     private void releaseDir() {
@@ -269,6 +280,24 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void dirForget() { releaseDir(); }
+
+        /** Noms des fichiers choisis au dernier import manuel */
+        @JavascriptInterface
+        public String pickedNames() { synchronized (picked) { return new JSONArray(picked.keySet()).toString(); } }
+
+        /** Supprime du téléphone un fichier choisi au dernier import manuel (après accord de l'utilisateur dans Coffy) */
+        @JavascriptInterface
+        public void pickedDelete(String id, String name) {
+            new Thread(() -> {
+                Uri u = picked.get(name);
+                if (u == null) { reply(id, false, "unknown"); return; }
+                boolean ok = false;
+                try { ok = DocumentsContract.deleteDocument(getContentResolver(), u); } catch (Exception ignored) { }
+                if (!ok) try { ok = getContentResolver().delete(u, null, null) > 0; } catch (Exception ignored) { }
+                if (ok) picked.remove(name);
+                reply(id, ok, ok ? "" : "delete");
+            }).start();
+        }
 
         /** Liste des fichiers du dossier (premier niveau) : [{id,name,size,mtime}] */
         @JavascriptInterface
