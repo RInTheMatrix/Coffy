@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Coffy</title>
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https://rinthematrix.github.io https://fonts.googleapis.com https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https://rinthematrix.github.io; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="pdfjs-base" content="./">
 <link rel="manifest" href="manifest.webmanifest">
@@ -49,7 +49,7 @@ button{width:100%;min-height:48px;border-radius:12px;border:0;font:600 16px Inte
 (function(){
 'use strict';
 var ITER=600000,LK=document.getElementById('lk'),DB=null,codeKey=null,appEnc=null,vault=null;
-var enc=new TextEncoder(),dec=new TextDecoder(),S=crypto.subtle;
+var enc=new TextEncoder(),dec=new TextDecoder(),S=window.crypto&&crypto.subtle;
 function rnd(n){return crypto.getRandomValues(new Uint8Array(n))}
 function b64e(u){var s='',a=new Uint8Array(u);for(var i=0;i<a.length;i+=8192)s+=String.fromCharCode.apply(null,a.subarray(i,i+8192));return btoa(s)}
 function b64d(s){return Uint8Array.from(atob(s),function(c){return c.charCodeAt(0)})}
@@ -87,6 +87,11 @@ async function launch(raw){var dk=await aes(raw,['encrypt','decrypt'],false);raw
 /* ----- limitation des essais de mot de passe ----- */
 async function wait(){var t=await get('throttle')||{n:0,until:0};return t}
 async function fail(){var t=await wait();t.n++;if(t.n>=5)t.until=Date.now()+Math.min(3600e3,30e3*Math.pow(2,t.n-5));await put('throttle',t);return t}
+/* mot de passe trop facile à deviner */
+function weak(p){return p.length<10?'10 caractères minimum.':new Set(p).size<5||/^\d+$/.test(p)&&p.length<14||/^(.{1,4})\1+$/.test(p)||/(password|motdepasse|azerty|qwerty|123456|coffy)/i.test(p)&&p.length<16?'Trop facile à deviner : mélangez plusieurs mots ou caractères.':''}
+/* nouveau mot de passe : la clé de données ne change pas, elle est seulement rechiffrée avec le nouveau */
+async function setPw(raw,pw){var salt=rnd(16),w=await seal(await pwKek(pw,salt,ITER),raw),v={v:1,salt:b64e(salt),it:ITER,iv:w.iv,ct:w.ct};if(vault&&vault.prf)v.prf=vault.prf;await put('v',v);vault=v;await put('throttle',{n:0,until:0})}
+async function bioRaw(){if(vault.prf.native)return b64d(await nat('bioUnlock'));return unseal(await prfKek(await prfGet(b64d(vault.prf.id),b64d(vault.prf.salt))),vault.prf)}
 /* ----- écrans ----- */
 function show(h){LK.innerHTML='<div class="brand"><b>Coffy</b><span>offrez-vous un pourboire</span></div><div class="card">'+h+'</div>';var f=LK.querySelector('input:not([type=file])');if(f)setTimeout(function(){f.focus()},60)}
 function err(m){var e=LK.querySelector('.err');if(e)e.textContent=m}
@@ -95,19 +100,18 @@ var FP='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width=
 function screenKey(again){show('<h1>'+(again?'Nouvelle clé d’installation':'Clé d’installation')+'</h1><p>'+(again?'Cette version de Coffy utilise une nouvelle clé. Choisissez le fichier de clé reçu avec elle.':'Choisissez le fichier <b>coffy-cle.txt</b> reçu avec l’application. Il n’est demandé qu’une fois, puis gardé sur ce téléphone.')+'</p><label class="file">Choisir le fichier de clé<input type="file" id="kf" accept=".txt,text/plain"></label><div class="err"></div>');
   on('#kf','change',async function(e){var f=e.target.files[0];if(!f)return;try{var m=(await f.text()).trim().match(/^COFFY-KEY-1:([A-Za-z0-9+\/=]{40,48})$/m);if(!m)throw 0;var raw=b64d(m[1]);if(raw.length!==32)throw 0;
       var k=await aes(raw,['decrypt'],false);await openApp(k);codeKey=k;await put('codeKey',k);next()}catch(x){err('Ce fichier n’est pas la bonne clé pour cette version de Coffy.')}})}
-function screenCreate(){show('<h1>Choisissez votre mot de passe</h1><p>Il protège vos comptes : toutes vos données sont chiffrées sur ce téléphone avec lui. Il n’est enregistré nulle part : <b>s’il est oublié, il ne peut pas être récupéré.</b></p><form id="f"><label for="p1">Mot de passe (8 caractères minimum)</label><input type="password" id="p1" autocomplete="new-password" minlength="8" required><label for="p2">Confirmez</label><input type="password" id="p2" autocomplete="new-password" required><button class="pri">Créer</button><div class="err"></div></form>');
-  on('#f','submit',async function(e){e.preventDefault();var a=LK.querySelector('#p1').value,b=LK.querySelector('#p2').value;if(a.length<8)return err('8 caractères minimum.');if(a!==b)return err('Les deux mots de passe diffèrent.');
+function screenCreate(){show('<h1>Choisissez votre mot de passe</h1><p>Il protège vos comptes : toutes vos données sont chiffrées sur ce téléphone avec lui. Il n’est enregistré nulle part : <b>s’il est oublié, il ne peut pas être récupéré.</b></p><form id="f"><label for="p1">Mot de passe (10 caractères minimum)</label><input type="password" id="p1" autocomplete="new-password" minlength="10" required><label for="p2">Confirmez</label><input type="password" id="p2" autocomplete="new-password" required><button class="pri">Créer</button><div class="err"></div></form>');
+  on('#f','submit',async function(e){e.preventDefault();var a=LK.querySelector('#p1').value,b=LK.querySelector('#p2').value;var k=weak(a);if(k)return err(k);if(a!==b)return err('Les deux mots de passe diffèrent.');
     err('');LK.querySelector('button').disabled=true;LK.querySelector('button').textContent='Création…';
-    var raw=rnd(32),salt=rnd(16),w=await seal(await pwKek(a,salt,ITER),raw);vault={v:1,salt:b64e(salt),it:ITER,iv:w.iv,ct:w.ct};await put('v',vault);await put('throttle',{n:0,until:0});offerBio(raw)})}
+    var raw=rnd(32);vault=null;await setPw(raw,a);offerBio(raw)})}
 function offerBio(raw){if(!hasPK)return launch(raw);
   show('<h1>Déverrouiller avec votre empreinte ?</h1><p>Coffy crée une clé d’accès protégée par l’empreinte ou le visage de ce téléphone. Votre biométrie ne quitte jamais le téléphone. Le mot de passe reste toujours possible en secours.</p><button class="pri bio" id="b">'+FP+'Activer l’empreinte</button><button class="sec" id="l">Plus tard</button><div class="err"></div>');
   on('#b','click',async function(){try{err('');await enroll(raw);launch(raw)}catch(x){err(x&&x.message==='noprf'?'Ce téléphone ne permet pas le déverrouillage biométrique chiffré. Le mot de passe reste actif.':'Empreinte non activée ('+(x&&x.name||'annulé')+').')}});
   on('#l','click',function(){launch(raw)})}
 function screenUnlock(){var bio=hasPK&&vault.prf;
-  show('<h1>Déverrouiller</h1>'+(bio?'<button class="pri bio" id="b">'+FP+'Utiliser l’empreinte</button><p style="text-align:center;margin:14px 0 0">ou</p>':'')+'<form id="f"><label for="p">Mot de passe</label><input type="password" id="p" autocomplete="current-password" required><button class="'+(bio?'sec':'pri')+'">Déverrouiller</button><div class="err"></div></form><button class="lnk" id="o">Mot de passe oublié ?</button>');
+  show('<h1>Déverrouiller</h1>'+(bio?'<button class="pri bio" id="b">'+FP+'Utiliser l’empreinte</button><p style="text-align:center;margin:14px 0 0">ou</p>':'')+'<form id="f"><label for="p">Mot de passe</label><input type="password" id="p" autocomplete="current-password" required><button class="'+(bio?'sec':'pri')+'">Déverrouiller</button><div class="err"></div></form><button class="lnk" id="c">Changer le mot de passe</button><button class="lnk" id="o" style="margin-top:0">Mot de passe oublié ?</button>');
   if(bio)on('#b','click',async function(){try{err('');
-      if(vault.prf.native){var raw=b64d(await nat('bioUnlock'));return launch(raw)}
-      var out=await prfGet(b64d(vault.prf.id),b64d(vault.prf.salt));launch(await unseal(await prfKek(out),vault.prf))}
+      launch(await bioRaw())}
     catch(x){var m=String(x&&x.message||'');
       if(/invalidated|absent/.test(m)){delete vault.prf;await put('v',vault);return screenUnlock(),err('Une empreinte a été ajoutée ou retirée sur ce téléphone : par sécurité, l’empreinte est désactivée. Déverrouillez avec le mot de passe pour la réactiver.')}
       err('Empreinte non reconnue ou annulée. Utilisez le mot de passe.')}});
@@ -117,11 +121,21 @@ function screenUnlock(){var bio=hasPK&&vault.prf;
     try{var raw=await unseal(await pwKek(LK.querySelector('#p').value,b64d(vault.salt),vault.it||ITER),vault);await put('throttle',{n:0,until:0});
       if(!vault.prf&&hasPK)offerBio(raw);else launch(raw)}
     catch(x){var t2=await fail();btn.disabled=false;btn.textContent='Déverrouiller';err('Mot de passe incorrect.'+(t2.until>Date.now()?' Prochain essai dans '+Math.ceil((t2.until-Date.now())/1000)+' s.':''))}});
-  on('#o','click',screenForgot)}
-function screenForgot(){show('<h1>Mot de passe oublié</h1><p>Vos données sont chiffrées avec ce mot de passe : sans lui ni l’empreinte, personne ne peut les lire, pas même vous. Si l’empreinte est activée, utilisez-la.</p><p>Sinon, il faut <b>effacer Coffy sur ce téléphone</b>, puis restaurer une sauvegarde (fichier .coffy ou .json) avec un nouveau mot de passe.</p><form id="f"><label for="c">Tapez EFFACER pour tout supprimer</label><input type="text" id="c" autocomplete="off" autocapitalize="characters"><button class="sec">Effacer les données de Coffy</button><div class="err"></div></form><button class="lnk" id="r">Retour</button>');
+  on('#c','click',function(){screenChange(false)});on('#o','click',screenForgot)}
+/* changement : avec l'ancien mot de passe (mêmes limites d'essais), ou avec l'empreinte s'il est oublié */
+function screenChange(byBio){show('<h1>Nouveau mot de passe</h1><p>'+(byBio?'Votre empreinte vous sera demandée pour confirmer. ':'')+'Vos données restent en place. Vos anciennes sauvegardes gardent leur propre mot de passe.</p><form id="f">'+(byBio?'':'<label for="p0">Mot de passe actuel</label><input type="password" id="p0" autocomplete="current-password" required>')+'<label for="p1">Nouveau mot de passe (10 caractères minimum)</label><input type="password" id="p1" autocomplete="new-password" required><label for="p2">Confirmez</label><input type="password" id="p2" autocomplete="new-password" required><button class="pri">Changer</button><div class="err"></div></form><button class="lnk" id="r">Retour</button>');
   on('#r','click',screenUnlock);
+  on('#f','submit',async function(e){e.preventDefault();var a=LK.querySelector('#p1').value,k=weak(a);if(k)return err(k);if(a!==LK.querySelector('#p2').value)return err('Les deux mots de passe diffèrent.');
+    var btn=LK.querySelector('#f button'),raw;btn.disabled=true;err('');
+    if(byBio){try{raw=await bioRaw()}catch(x){btn.disabled=false;return err('Empreinte non reconnue ou annulée.')}}
+    else{var t=await wait();if(t.until>Date.now()){btn.disabled=false;return err('Trop d’essais. Réessayez dans '+Math.ceil((t.until-Date.now())/1000)+' s.')}
+      try{raw=await unseal(await pwKek(LK.querySelector('#p0').value,b64d(vault.salt),vault.it||ITER),vault)}catch(x){await fail();btn.disabled=false;return err('Mot de passe actuel incorrect.')}}
+    try{await setPw(raw,a)}catch(x){btn.disabled=false;return err('Enregistrement impossible : le mot de passe n’a pas changé.')}
+    launch(raw)})}
+function screenForgot(){show('<h1>Mot de passe oublié</h1><p>Vos données sont chiffrées avec ce mot de passe : sans lui ni l’empreinte, personne ne peut les lire, pas même vous. Si l’empreinte est activée, elle permet d’en choisir un nouveau.</p>'+(hasPK&&vault.prf?'<button class="pri bio" id="n">'+FP+'Nouveau mot de passe</button>':'')+'<p style="margin-top:14px">Sinon, il faut <b>effacer Coffy sur ce téléphone</b>, puis restaurer une sauvegarde (fichier .coffy ou .json) avec un nouveau mot de passe.</p><form id="f"><label for="c">Tapez EFFACER pour tout supprimer</label><input type="text" id="c" autocomplete="off" autocapitalize="characters"><button class="sec">Effacer les données de Coffy</button><div class="err"></div></form><button class="lnk" id="r">Retour</button>');
+  on('#r','click',screenUnlock);on('#n','click',function(){screenChange(true)});
   on('#f','submit',async function(e){e.preventDefault();if(LK.querySelector('#c').value.trim()!=='EFFACER')return err('Tapez EFFACER en majuscules.');
-    await req('kv','readwrite',function(o){return o.clear()});await req('vault','readwrite',function(o){o.delete('v');o.delete('appCache');return o.delete('throttle')});if(NATIVE)try{CoffyNative.bioReset()}catch(e){}vault=null;screenCreate()})}
+    await req('kv','readwrite',function(o){return o.clear()});await req('vault','readwrite',function(o){o.delete('v');o.delete('appCache');return o.delete('throttle')});try{Object.keys(localStorage).forEach(function(k){if(/^compta\./.test(k))localStorage.removeItem(k)})}catch(e){}if(NATIVE){try{CoffyNative.bioReset()}catch(e){}try{CoffyNative.dirForget()}catch(e){}}vault=null;screenCreate()})}
 /* Mises à jour (application native) : la version la plus récente parmi celle embarquée, celle déjà téléchargée et celle
    publiée sur GitHub. Le code est chiffré et authentifié (AES-GCM) : une version qui ne se déchiffre pas avec la clé est ignorée. */
 var REMOTE='https://rinthematrix.github.io/Coffy/app.enc';
@@ -129,10 +143,12 @@ function ver(t){try{return(JSON.parse(t).ver||'0').split('.').map(Number)}catch(
 function newer(a,b){var x=ver(a),y=ver(b);for(var i=0;i<3;i++){if((x[i]||0)!==(y[i]||0))return(x[i]||0)>(y[i]||0)}return false}
 async function ok(t){try{await (async function(){var o=JSON.parse(t);await S.decrypt(gcm(o),codeKey,b64d(o.ct))})();return true}catch(e){return false}}
 async function pickNewest(){var cache=await get('appCache');if(cache&&newer(cache,appEnc)&&await ok(cache))appEnc=cache;
-  try{var c=new AbortController(),t=setTimeout(function(){c.abort()},5000),r=await fetch(REMOTE,{cache:'no-cache',signal:c.signal});clearTimeout(t);
-    if(r.ok){var txt=await r.text();if(newer(txt,appEnc)&&await ok(txt)){appEnc=txt;await put('appCache',txt)}}}catch(e){}}
+  try{var c=new AbortController(),t=setTimeout(function(){c.abort()},5000),r=await fetch(REMOTE,{cache:'no-cache',credentials:'omit',signal:c.signal}),txt=r.ok?await r.text():'';clearTimeout(t);
+    if(txt){if(newer(txt,appEnc)&&await ok(txt)){appEnc=txt;await put('appCache',txt)}}}catch(e){}}
 async function next(){vault=await get('v');if(!vault)screenCreate();else screenUnlock()}
 async function main(){
+  /* Coffy affiché dans la page d'un autre site (détournement de clics) : refusé */
+  if(window.top!==window.self){show('<h1>Affichage refusé</h1><p>Ouvrez Coffy directement, pas depuis un autre site.</p>');return}
   if(!window.indexedDB||!S){show('<h1>Navigateur non compatible</h1><p>Ouvrez Coffy avec Chrome ou Safari à jour.</p>');return}
   if(!window.isSecureContext){show('<h1>Connexion non sécurisée</h1><p>Coffy doit être ouvert depuis une adresse https.</p>');return}
   try{DB=await open()}catch(e){show('<h1>Stockage indisponible</h1><p>Le navigateur refuse le stockage (navigation privée ?).</p>');return}

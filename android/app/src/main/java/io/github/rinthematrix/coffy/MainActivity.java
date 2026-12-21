@@ -56,6 +56,8 @@ public class MainActivity extends AppCompatActivity {
     static final String HOST = "appassets.androidplatform.net";
     static final String START = "https://" + HOST + "/assets/index.html";
     static final String KEY_ALIAS = "coffy_bio_v1";
+    static final java.util.List<String> NET = java.util.Arrays.asList("rinthematrix.github.io", "fonts.googleapis.com", "fonts.gstatic.com");
+    private static WebResourceResponse blocked() { return new WebResourceResponse("text/plain", "utf-8", 403, "Blocked", new HashMap<>(), null); }
     private WebView web;
     private ValueCallback<Uri[]> fileCallback;
     private String saveId, saveText, dirId;
@@ -72,6 +74,8 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         WebView.setWebContentsDebuggingEnabled(false);
+        // aperçu masqué dans la liste des applications récentes (les captures d'écran volontaires restent possibles)
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false);
         web = new WebView(this);
         setContentView(web);
 
@@ -86,7 +90,9 @@ public class MainActivity extends AppCompatActivity {
                 } else if (d.getData() != null) res = new Uri[]{d.getData()};
             }
             picked.clear();
-            if (res != null) for (Uri u : res) { String n = docName(u); if (n != null) picked.put(n, u); }
+            java.util.Set<String> twice = new java.util.HashSet<>();
+            if (res != null) for (Uri u : res) { String n = docName(u); if (n != null && picked.put(n, u) != null) twice.add(n); }
+            for (String n : twice) picked.remove(n); // même nom deux fois : on ne saurait pas lequel effacer
             fileCallback.onReceiveValue(res);
             fileCallback = null;
         });
@@ -127,9 +133,11 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
                 Uri u = req.getUrl();
-                if (!HOST.equals(u.getHost()) || u.getPath() == null || !u.getPath().startsWith("/assets/")) return null;
+                // hors des fichiers embarqués, seules les adresses utiles à Coffy sont joignables (mises à jour, taux, polices)
+                if (!HOST.equals(u.getHost())) return "https".equals(u.getScheme()) && NET.contains(u.getHost()) ? null : blocked();
+                if (u.getPath() == null || !u.getPath().startsWith("/assets/")) return blocked();
                 String path = u.getPath().substring("/assets/".length());
-                if (path.contains("..")) return null;
+                if (path.contains("..")) return blocked();
                 try {
                     InputStream in = getAssets().open(path);
                     String ext = path.substring(path.lastIndexOf('.') + 1).toLowerCase();
@@ -147,7 +155,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                 Uri u = req.getUrl();
-                if (HOST.equals(u.getHost())) return false;
+                if (HOST.equals(u.getHost()) && "https".equals(u.getScheme())) return false;
                 // liens extérieurs : ouverts hors de Coffy, jamais dans la WebView
                 if ("https".equals(u.getScheme())) {
                     try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) { }
@@ -180,11 +188,9 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        if (state != null) web.restoreState(state); else web.loadUrl(START);
+        // toujours repartir de l'écran de déverrouillage : aucun état de page n'est confié au système
+        web.loadUrl(START);
     }
-
-    @Override
-    protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); web.saveState(out); }
 
     private void reply(String id, boolean ok, String val) {
         String js = "window.__natCb&&window.__natCb(" + JSONObject.quote(id) + "," + ok + "," + JSONObject.quote(val == null ? "" : val) + ")";
@@ -205,6 +211,7 @@ public class MainActivity extends AppCompatActivity {
     private void releaseDir() {
         Uri t = dirTree();
         if (t != null) try { getContentResolver().releasePersistableUriPermission(t, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); } catch (Exception ignored) { }
+        listed.clear();
         dirPrefs().edit().clear().apply();
     }
     private String dirName(Uri tree) {
